@@ -1,0 +1,168 @@
+name: Build F7005MV3 ZWRT Firmware
+
+on:
+  workflow_dispatch:
+    inputs:
+      profile:
+        description: Target profile
+        required: true
+        default: zte_f7005mv3
+      package_source_url:
+        description: Optional packages feed Git URL
+        required: false
+        default: ""
+      package_source_revision:
+        description: Optional packages feed revision
+        required: false
+        default: ""
+      luci_source_url:
+        description: LuCI feed Git URL
+        required: false
+        default: "https://github.com/fxfall/luci.git"
+      luci_source_revision:
+        description: LuCI feed revision (includes luci-theme-design)
+        required: false
+        default: "c064bcfc087001275c65a1183b58acb1baba7f11"
+      routing_source_url:
+        description: Optional routing feed Git URL
+        required: false
+        default: ""
+      routing_source_revision:
+        description: Optional routing feed revision
+        required: false
+        default: ""
+  push:
+    branches:
+      - next
+    paths:
+      - 'target/linux/zte/**'
+      - 'package/zte/**'
+      - '.github/workflows/build-f7005mv3.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zwrt-f7005mv3-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build zte_f7005mv3 firmware
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      TARGET_PROFILE: zte_f7005mv3
+    steps:
+      - name: Checkout ZWRT
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Configure feeds overrides
+        run: |
+          set -euo pipefail
+          feeds_conf=feeds.conf.default
+
+          if [ -n "${{ inputs.package_source_url }}" ]; then
+            pkg_rev="${{ inputs.package_source_revision }}"
+            sed -i "s#^src-git packages .*#src-git packages ${{ inputs.package_source_url }}^${pkg_rev}#" "$feeds_conf"
+          fi
+          luci_url="${{ inputs.luci_source_url }}"
+          luci_rev="${{ inputs.luci_source_revision }}"
+          if [ -n "$luci_url" ] && [ -n "$luci_rev" ]; then
+            sed -i "s#^src-git luci .*#src-git luci $luci_url^$luci_rev#" "$feeds_conf"
+          fi
+          if [ -n "${{ inputs.routing_source_url }}" ]; then
+            routing_rev="${{ inputs.routing_source_revision }}"
+            sed -i "s#^src-git routing .*#src-git routing ${{ inputs.routing_source_url }}^${routing_rev}#" "$feeds_conf"
+          fi
+
+          cat "$feeds_conf"
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y --no-install-recommends \
+            ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk \
+            gettext git gnutls-dev gperf haveged help2man intltool libelf-dev libglib2.0-dev \
+            libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libssl-dev \
+            libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs ninja-build patch pkgconf \
+            python3 python3-ply python3-pyelftools re2c rsync scons squashfs-tools swig \
+            texinfo unzip wget xmlto xxd zlib1g-dev zstd libtinfo5
+
+      - name: Update and prepare feeds
+        run: |
+          set -euo pipefail
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Write F7005MV3 defconfig
+        run: |
+          set -euo pipefail
+          : > .config
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_zte=y
+          CONFIG_TARGET_zte_zx279133=y
+          CONFIG_TARGET_zte_zx279133_DEVICE_zte_f7005mv3=y
+          CONFIG_PACKAGE_luci-base=y
+          CONFIG_PACKAGE_luci-mod-admin-full=y
+          CONFIG_PACKAGE_luci-mod-network=y
+          CONFIG_PACKAGE_luci-mod-status=y
+          CONFIG_PACKAGE_luci-mod-system=y
+          CONFIG_PACKAGE_luci-app-firewall=y
+          CONFIG_PACKAGE_luci-app-cpufreq=y
+          CONFIG_PACKAGE_luci-app-zte-pon=y
+          CONFIG_PACKAGE_luci-app-zte-sqm=y
+          CONFIG_PACKAGE_luci-theme-design=y
+          CONFIG_PACKAGE_luci-theme-bootstrap=y
+          CONFIG_PACKAGE_luci-lib-nixio_openssl=y
+          CONFIG_PACKAGE_luci-lib-uqr=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-firewall-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-cpufreq-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-zte-pon-zh-cn=y
+          CONFIG_PACKAGE_luci-i18n-zte-sqm-zh-cn=y
+          CONFIG_PACKAGE_uhttpd-mod-ubus=y
+          CONFIG_PACKAGE_ppp-mod-pppoe=y
+          CONFIG_PACKAGE_zte-pon-tools=y
+          EOF
+          make defconfig
+
+      - name: Download sources
+        run: make download -j"$(nproc)"
+
+      - name: Build firmware
+        run: make -j"$(nproc)" V=s
+
+      - name: Collect firmware artifacts
+        if: success()
+        run: |
+          set -euo pipefail
+          mkdir -p artifacts
+          find bin/targets/zte/zx279133 \
+            -maxdepth 1 \
+            \( -name '*.itb' -o -name '*.bin' -o -name '*.manifest' \) \
+            -type f \
+            -print -exec cp {} artifacts/ \;
+          ls -lh artifacts/
+
+      - name: Upload firmware artifacts
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-f7005mv3-firmware
+          path: artifacts/
+          retention-days: 14
+
+      - name: Upload build log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: zwrt-f7005mv3-build-log
+          path: |
+            .config
+            logs/
+          retention-days: 7
+          if-no-files-found: ignore
