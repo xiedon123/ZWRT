@@ -153,6 +153,10 @@
 	status = "okay";
 };
 
+&usb3 {
+	status = "okay";
+};
+
 &mdio0 {
 	/*
 	 * Realtek RTL8221B-VB-CG 2.5GbE PHY reset sits on gpio0.8 (p0-7),
